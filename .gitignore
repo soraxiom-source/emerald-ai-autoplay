@@ -1,0 +1,15 @@
+# ROM・セーブ・エミュレーターの状態は含めない
+rom/
+*.gba
+*.sav
+*.gz
+external/
+clear/states/
+clear/*.png
+clear/*.json
+clear/pause
+session/*
+!session/bpej-screens.json
+__pycache__/
+*.pyc
+.DS_Store

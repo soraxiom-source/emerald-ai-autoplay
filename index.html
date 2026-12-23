@@ -1,0 +1,253 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>エメラルド観戦室</title><style>
+*{box-sizing:border-box}body{margin:0;background:#0d1918;color:#ebf7ee;font:16px/1.6 system-ui}main{max-width:1050px;margin:auto;padding:24px 4vw}h1{font-size:clamp(28px,5vw,52px);margin:0 0 18px}h2{font-size:18px;color:#9fdfb4}section{background:#172a26;border:1px solid #375246;padding:20px;border-radius:14px;margin-bottom:16px}.grid{display:grid;grid-template-columns:3fr 2fr;gap:16px}.screen{aspect-ratio:3/2;background:#08100e;display:grid;place-items:center}.screen img{width:100%;image-rendering:pixelated}.screen [hidden]{display:none}li{padding:5px}small,time{color:#aad0be}ol li:first-child{font-weight:bold;color:#b9f39f}@media(max-width:680px){.grid{display:block}}
+h2{margin:0 0 12px}#action{display:flex;align-items:center;gap:14px;margin-top:16px}kbd{border-radius:10px;background:#b9f39f;color:#15261f;padding:6px 16px;font:bold 20px system-ui}kbd.flash{animation:press 1.5s ease-out}@keyframes press{from{background:white;box-shadow:0 0 22px #aafa85;transform:scale(1.14)}}ol{padding-left:24px}ol li{padding:12px 4px;border-bottom:1px solid #375246}
+
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;padding:14px 20px}
+.metrics strong{display:block;font:600 clamp(18px,2.4vw,28px) ui-monospace,monospace}
+#category{float:right;margin-top:4px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{padding:7px 3px;text-align:right;border-bottom:1px solid #375246;font-size:14px}
+th{color:#aad0be;font-weight:500}
+th:first-child,td:first-child{text-align:left}
+#trail{width:100%;height:auto;background:#0d1918;border-radius:8px}
+#party div{display:flex;align-items:center;gap:10px;font-size:14px;margin:10px 0}
+meter{flex:1;min-width:30px}
+#decision{margin:8px 0 16px}
+#plan{margin:0 0 16px}
+#goals{display:block;margin-top:12px}
+@media(max-width:740px){.metrics{grid-template-columns:1fr 1fr}.grid{display:block}th,td{font-size:12px}}
+#sound{float:right;background:#233f34;color:#cdf4c2;border:1px solid #57866e;border-radius:9px;font:600 14px system-ui;padding:9px 14px;cursor:pointer}
+#sound[aria-pressed=true]{color:#10251e;background:#b9f39f}
+@media(max-width:480px){#speed{display:block;font-size:12px}}
+#controls{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 16px;flex-wrap:wrap}
+#pause{font:600 16px system-ui;background:#ffe1ad;color:#3b290d;border:none;border-radius:9px;padding:12px 20px;cursor:pointer}
+#pause:disabled{opacity:.8;cursor:default;background:#314c42;color:#daf5e4}
+#clock{font-variant-numeric:tabular-nums}
+</style><main><small id="category">計測待ち</small><small>日本語版 · AI攻略研究</small><h1>エメラルド観戦室</h1>
+<div id="controls"><div><strong id="activity" role="status">接続中</strong><br><small id="clock"></small></div>
+<button id="pause" disabled>ゲームを一時停止</button></div>
+<section class="metrics">
+<div><small>実時間</small><strong id="real">—</strong></div>
+<div><small>ゲーム内経過</small><strong id="igt">—</strong></div>
+<div><small>予想クリアタイム</small><strong id="estimate">—</strong></div>
+<div><small>自動操作率</small><strong id="ratio">—</strong></div>
+</section><div class="grid"><section><button id="sound" aria-pressed="false">音声オン</button><h2>ゲーム画面　<small id="speed"></small></h2><div class="screen"><span id="status">接続中…</span><img id="frame" hidden alt="mGBA の最新画面"></div><div id="action"><kbd id="key">…</kbd><span id="label">入力待ち</span></div></section><section><h2>現在の目標 → 次の予定</h2><ol id="plan"></ol><h2>AIの判断</h2><p id="decision"></p><small id="routine"></small></section></div><div class="grid"><section>
+<h2>ジム別の通過タイム</h2>
+<table><thead><tr><th>地点</th><th>実時間</th><th>ゲーム内</th><th>自己ベスト差</th></tr></thead><tbody id="splits"></tbody></table>
+<small id="goals"></small></section>
+<section><h2>移動経路</h2><div id="position"></div>
+<canvas id="trail" width="580" height="264" aria-label="現在地と直近の移動経路"></canvas>
+<h2>手持ち</h2><div id="party"></div></section></div>
+<section><h2>直近の操作</h2><ul id="history"></ul></section></main><script>
+const frame = document.querySelector('#frame');
+const statusText = document.querySelector('#status');
+const key = document.querySelector('#key');
+let previous = '';
+let connected = false;
+function list(id, items) {
+    document.getElementById(id).replaceChildren(...items.map(text => {
+        const li = document.createElement('li');
+        li.textContent = text;
+        return li;
+    }));
+}
+const byId = id => document.getElementById(id);
+function duration(value) {
+    if (value == null) return '—';
+    const n = Math.floor(Math.abs(value));
+    return [Math.floor(n/3600), Math.floor(n/60)%60, n%60].map(x => String(x).padStart(2,'0')).join(':');
+}
+function timing(run) {
+    const kind = run.category === 'trial' ? '途中試走' : '通し';
+    const status = {running:'計測中', stopped:'中断', clear:'殿堂入り'}[run.status];
+    byId('category').textContent = run.id ? kind + ' · ' + status : '計測待ち';
+    byId('real').textContent = duration(run.seconds);
+    byId('igt').textContent = duration(run.igt);
+    byId('estimate').textContent = duration(run.estimate);
+    byId('ratio').textContent = run.total ? (100*run.local/run.total).toFixed(1)+'%' : '—';
+    byId('ratio').title = run.total ? `Mac側 ${run.local} / 全入力 ${run.total}` : '';
+    byId('goals').textContent = '通しの研究目標　' + run.goals.map(n => n>=3600 ? n/3600+'時間' : n/60+'分').join(' → ');
+    byId('splits').replaceChildren(...run.stages.map((name,i) => {
+        const split = run.splits?.find(s => s.stage === i);
+        const delta = split?.delta;
+        const tr = document.createElement('tr');
+        const time = run.skipped & (1<<i) ? '取得済み' : duration(split?.real);
+        const diff = delta == null ? '—' : (delta < 0 ? '−' : '+') + duration(delta);
+        for (const text of [name, time, duration(split?.igt), diff]) {
+            const cell = tr.insertCell();
+            cell.textContent = text;
+        }
+        if (delta != null) tr.lastChild.style.color = delta <= 0 ? '#b9f39f' : '#ffbf93';
+        return tr;
+    }));
+}
+function route(points) {
+    const ctx = byId('trail').getContext('2d');
+    ctx.clearRect(0,0,580,264);
+    if (!points.length) return;
+    const xs = points.map(p=>p.x), ys = points.map(p=>p.y);
+    const left = Math.min(...xs), top = Math.min(...ys);
+    const w = Math.max(...xs)-left, h = Math.max(...ys)-top;
+    const scale = Math.min(40,536/Math.max(w,1),220/Math.max(h,1));
+    const x = p => 290 + (p.x-left-w/2)*scale;
+    const y = p => 132 + (p.y-top-h/2)*scale;
+    ctx.strokeStyle='#7ccca6';
+    ctx.lineWidth=5;
+    ctx.beginPath();
+    let last;
+    for (const p of points) {
+        if (!last || Math.abs(last.x-p.x)+Math.abs(last.y-p.y)>1) ctx.moveTo(x(p),y(p));
+        else ctx.lineTo(x(p),y(p));
+        last=p;
+    }
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.fillStyle='#d9ff85';
+    ctx.arc(x(last),y(last),9,0,2*Math.PI);
+    ctx.fill();
+}
+function party(members) {
+    const box = byId('party');
+    box.replaceChildren();
+    if (!members?.length) box.textContent = members ? 'まだ仲間がいません' : '—';
+    for (const mon of members ?? []) {
+        const row = document.createElement('div');
+        const meter = document.createElement('meter');
+        meter.max = mon.max;
+        meter.low = mon.max*0.35;
+        meter.optimum = mon.max;
+        meter.value = mon.hp;
+        row.append('Lv.'+mon.level, meter, `HP ${mon.hp}/${mon.max}` + (mon.status ? ' 状態異常' : ''));
+        box.append(row);
+    }
+}
+const pauseButton = byId('pause');
+let requesting = false;
+pauseButton.onclick = async () => {
+    requesting = true;
+    pauseButton.disabled = true;
+    pauseButton.textContent = '停止中…';
+    try {
+        const response = await fetch('/pause', {method:'POST', headers:{'X-Emerald-Control':'pause'}});
+        if (!response.ok) throw Error();
+    } catch {
+        pauseButton.textContent = '再試行';
+    } finally {
+        requesting = false;
+    }
+};
+async function refresh() {
+    try {
+        const state = await (await fetch('/status')).json();
+        connected = state.connected;
+        document.querySelector('#speed').textContent = state.speed
+            ? `設定 ${state.speed}倍　実測 ${state.measured ? state.measured.toFixed(1) + '倍' : '計測中'}`
+            : '';
+        const game = state.game;
+        if (!requesting) {
+            pauseButton.disabled = !connected || !game || game.paused;
+            pauseButton.textContent = game?.paused ? '一時停止中' : 'ゲームを一時停止';
+        }
+        byId('activity').textContent = !game ? '接続待ち' : game.paused ? 'ゲームと入力を停止中'
+            : game.idle ? '入力待ち・時計停止中' : 'プレイ中';
+        byId('clock').textContent = 'ゲーム内時計　' + duration(game?.igt);
+        if ((game?.paused || game?.idle) && audioContext) mute('音声オン');
+        sound.disabled = !game || game.paused || game.idle;
+        const field = game?.field;
+        document.querySelector('#position').textContent = game?.battle ? '戦闘中'
+            : field ? `マップ ${field.map}　座標 (${field.x}, ${field.y})` : '';
+        party(game?.party);
+        route(game?.trail ?? []);
+        timing(state.race);
+        byId('decision').textContent = state.decision || '判断待ち';
+        const run = state.routine;
+        document.querySelector('#routine').textContent = run
+            ? `前回の自動操作　${run.inputs}入力・${run.seconds}秒　${run.reason}` : '';
+        statusText.textContent = state.status;
+        const signature = JSON.stringify(state.history);
+        if (signature !== previous) {
+            const events = state.history.map(([t,v]) => {
+                const local = new Date(t.replace(' ','T')+'Z').toLocaleTimeString('ja-JP');
+                return local + '　' + v;
+            });
+            list('history', events.length ? events : ['最初の操作を待っています']);
+            if (events.length) {
+                const [label, input] = state.history[0][1].split(' · ');
+                key.textContent = input.split(' ')[0];
+                document.querySelector('#label').textContent = '直前の操作　' + label;
+                if (previous) {
+                    key.classList.remove('flash');
+                    void key.offsetWidth;
+                    key.classList.add('flash');
+                }
+            }
+            previous = signature;
+        }
+        list('plan',state.plan);
+    } catch {
+        connected = false;
+        pauseButton.disabled = true;
+        byId('activity').textContent = '接続を確認してください';
+        statusText.textContent = '観戦サーバーと切断';
+    }
+    frame.hidden = !connected;
+    statusText.hidden = connected;
+    setTimeout(refresh, 350);
+}
+function video() {
+    if (connected && !document.hidden && frame.complete) frame.src = '/frame?t=' + Date.now();
+    setTimeout(video, 70);
+}
+const sound = byId('sound');
+let audioContext;
+async function playChunk(ctx) {
+    try {
+        const response = await fetch('/audio', {cache:'no-store'});
+        if (!response.ok) throw Error('audio offline');
+        const pcm = new Int16Array(await response.arrayBuffer());
+        if (audioContext !== ctx) return;
+        const buffer = ctx.createBuffer(2, pcm.length / 2, 24000);
+        for (let ch = 0; ch < 2; ch++) {
+            const output = buffer.getChannelData(ch);
+            for (let i=0; i<output.length; i++) output[i] = pcm[2*i+ch]/32768;
+        }
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        const gain = ctx.createGain();
+        source.connect(gain).connect(ctx.destination);
+        const start = Math.max(ctx.currentTime + 0.02, ctx.nextStart || 0);
+        gain.gain.setValueAtTime(0, start);
+        gain.gain.linearRampToValueAtTime(0.75, start + 0.08);
+        gain.gain.setValueAtTime(0.75, start + 0.92);
+        gain.gain.linearRampToValueAtTime(0, start + 1);
+        source.start(start);
+        ctx.nextStart = start + 0.92;
+        setTimeout(() => {
+            if (audioContext === ctx) playChunk(ctx);
+        }, Math.max(150, (ctx.nextStart - ctx.currentTime - 0.22)*1000));
+    } catch {
+        if (ctx === audioContext) mute('音声を再試行');
+    }
+}
+function mute(label) {
+    audioContext?.close();
+    audioContext = null;
+    sound.textContent = label;
+    sound.setAttribute('aria-pressed','false');
+}
+sound.onclick = async () => {
+    if (audioContext) return mute('音声オン');
+    try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        audioContext = ctx;
+        await ctx.resume();
+        if (ctx !== audioContext) return;
+        sound.textContent = '音声オフ';
+        sound.setAttribute('aria-pressed','true');
+        playChunk(ctx);
+    } catch { mute('音声を再試行'); }
+};
+refresh();
+video();
+</script></html>
